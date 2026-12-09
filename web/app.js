@@ -766,22 +766,37 @@ function restoreTrash(id) {
   const index = D.trash.findIndex(item => item.id === id);
   if (index === -1) return;
 
-  const item = D.trash[index];
+  const item = D.trash[index], p = item.payload;
   const lists = {
     log: D.log,
     score: D.scores,
     exam: D.exams,
   };
 
-  const list = lists[item.kind];
-  if (!list) return toast('This item cannot be restored');
-
-  if (!list.some(entry => entry.id === item.payload.id)) {
-    list.push(item.payload);
+  let rebuild = false;
+  if (lists[item.kind]) {
+    if (!lists[item.kind].some(entry => entry.id === p.id)) lists[item.kind].push(p);
+  } else if (item.kind === 'customUnit') {
+    const ukey = `${p.def.subject}/${p.def.course}/${p.def.id}`;
+    D.custom.units.push(p.def);
+    if (p.unitData) D.units[ukey] = p.unitData;
+    if (p.customTopics) D.custom.topics[ukey] = p.customTopics;
+    Object.assign(D.topics, p.topics);
+    rebuild = true;
+  } else if (item.kind === 'customTopic') {
+    if (!UNITS.has(p.unitKey)) return toast('Restore the unit this topic belonged to first');
+    (D.custom.topics[p.unitKey] = D.custom.topics[p.unitKey] || []).push(p.def);
+    if (p.progress) D.topics[p.topicKey] = p.progress;
+    rebuild = true;
+  } else if (item.kind === 'link') {
+    (D.links[p.key] = D.links[p.key] || []).push(p.link);
+  } else {
+    return toast('This item cannot be restored');
   }
 
   D.trash.splice(index, 1);
 
+  if (rebuild) { buildModel(); snapshotTrend(); }
   persist();
   render();
   toast('Item restored');
@@ -1463,6 +1478,189 @@ function setTopicYear(tkey, yr) {
     D.topics[tkey] = { ...cur, year: yr, at: cur.at || Date.now() };
   }
   snapshotTrend(); persist(); render();
+}
+
+/* =========================================================
+   Actions that open dialogs and menus
+   ========================================================= */
+function rateTopic(tkey) {
+  const t = TOPICS.get(tkey); if (!t) return;
+  const cur = ragOf(tkey), p = D.topics[tkey] || {};
+  const m = openModal(`<div class="mcap">${cur ? 'Review' : 'Rate this topic'}</div>
+    <h3>How are you with “${esc(t.name)}”?</h3>
+    <p class="mtext">${esc(t.unit.subject.name)} · ${esc(t.unit.name)}${cur ? ` · last rated <b>${RAG[cur].label}</b> ${ago(p.reviewedAt)}` : ''}</p>
+    <div class="rag-pick">${RAG_ORDER.slice().reverse().map(r => `<button class="ragpick ${r}${cur === r ? ' cur' : ''}" data-r="${r}">
+      <b>${RAG[r].label}</b><span>${esc(RAG[r].hint)}</span><small>comes back in ${RAG[r].days} days</small></button>`).join('')}</div>
+    <div class="mfoot">${cur ? '<button data-m="clear">Clear rating</button>' : ''}<button data-m="cancel">Cancel</button></div>`);
+  const clear = m.el.querySelector('[data-m=clear]');
+  if (clear) clear.addEventListener('click', async () => {
+    m.close();
+    const ok = await confirmPlain({ title: `Clear the rating for “${t.name}”?`, body: 'It goes back to unrated and its review clock stops.', button: 'Clear rating' });
+    if (ok) { setTopicRag(tkey, ''); render(); toast('Rating cleared'); }
+  });
+  m.el.querySelectorAll('[data-r]').forEach(b => b.addEventListener('click', () => {
+    const r = b.dataset.r;
+    setTopicRag(tkey, r); m.close(); render();
+    toast(`${t.name}: ${RAG[r].label}. Back in ${RAG[r].days} days.`);
+  }));
+}
+function planSession() {
+  const due = dueTopics(), picks = [];
+  const take = (topic, why, mins) => {
+    if (topic && !picks.some(p => p.t.key === topic.key)) picks.push({ t: topic, why, mins });
+  };
+  take((due.find(r => ragOf(r.t.key) === 'red') || {}).t, 'Red and due, start here', 20);
+  take((due.find(r => ragOf(r.t.key) === 'amber') || {}).t, 'Amber and due', 15);
+  take(consolidateList()[0], 'Taught in class, not written up yet', 15);
+  if (picks.length < 3) take(unratedTopics()[0], 'Practised but never rated', 10);
+  if (picks.length < 3) take((due.find(r => !picks.some(p => p.t.key === r.t.key)) || {}).t, 'Due for review', 15);
+  for (const t of TOPICS.values()) {
+    if (picks.length >= 3) break;
+    if (t.unit.type !== 'checklist' && !isHidden(t.unit) && !stageOf(t.key) && !ragOf(t.key) && taughtUnit(t.unit)) {
+      take(t, 'Next topic in a chapter you’re on', 20);
+    }
+  }
+  for (const t of TOPICS.values()) {
+    if (picks.length >= 3) break;
+    if (t.unit.type !== 'checklist' && !isHidden(t.unit) && !stageOf(t.key) && !ragOf(t.key)) take(t, 'Start here', 20);
+  }
+  const total = picks.reduce((a, p) => a + p.mins, 0);
+  const m = openModal(`<div class="mcap">What now?</div>
+    <h3>${picks.length ? `A ${total}-minute session` : 'Nothing waiting'}</h3>
+    ${picks.length ? `<p class="mtext">Work down these. Press <b>Start studying</b> first and your updates get logged for you.</p>
+      <div class="plan">${picks.map((p, i) => `<button class="planrow" data-action="open-topic" data-topic="${esc(p.t.key)}">
+        <span class="plan-n">${i + 1}</span><span class="plan-main"><b>${esc(p.t.name)}</b><small>${esc(p.t.unit.subject.name)} · ${esc(p.t.unit.name)} · ${esc(p.why)}</small></span>
+        <span class="plan-mins">${p.mins}m</span></button>`).join('')}</div>`
+      : `<p class="mtext">No reviews are due and nothing is waiting to be written up. Good time to learn something new: open a subject and start the next chapter.</p>`}
+    <div class="mfoot"><button data-m="cancel">Close</button>${picks.length && !D.settings.timer ? '<button class="primary" data-m="start">Start studying</button>' : ''}</div>`);
+  m.el.querySelectorAll('.planrow').forEach(b => b.addEventListener('click', () => m.close()));
+  const start = m.el.querySelector('[data-m=start]');
+  if (start) start.addEventListener('click', () => { m.close(); ACTIONS['study-start'](); goToUnit(picks[0].t.unit.key, picks[0].t.key); });
+}
+function unitMenu(anchor, u) {
+  if (!u) return;
+  const yr = yearOf(u), other = yr === 1 ? 2 : 1, items = [];
+  if (u.type !== 'checklist' && ratedTopics(u).length) items.push({ label: 'Mark chapter reviewed today', fn: () => markChapterReviewed(u.key) });
+  items.push({ label: 'Log study for this unit', fn: () => ACTIONS['log-unit']({ dataset: { unit: u.key } }) });
+  items.push('-');
+  items.push({ label: `Move to Year ${other}`, fn: () => {
+    if (other === u.defaultYear) delete uw(u.key).year; else uw(u.key).year = other;
+    snapshotTrend(); persist(); render();
+    toast(`Moved “${u.name}” to Year ${other}`, { label: 'Undo', fn: () => { if (yr === u.defaultYear) delete uw(u.key).year; else uw(u.key).year = yr; snapshotTrend(); persist(); render(); } });
+  } });
+  if (u.custom) {
+    items.push({ label: 'Rename unit…', fn: () => renameUnit(u) });
+    items.push('-');
+    items.push({ label: 'Delete unit…', danger: true, fn: () => deleteCustomUnit(u.key) });
+  } else {
+    items.push('-');
+    items.push({ label: 'Hide unit', fn: () => {
+      uw(u.key).hidden = true; snapshotTrend(); persist(); render();
+      toast(`Hid “${u.name}”. Unhide it in Settings.`, { label: 'Undo', fn: () => { delete uw(u.key).hidden; snapshotTrend(); persist(); render(); } });
+    } });
+  }
+  openMenu(anchor, items);
+}
+async function addTopic(u) {
+  const name = await askText({ title: `Add a topic to “${u.name}”`, placeholder: 'Topic name', button: 'Add topic' });
+  if (!name) return;
+  (D.custom.topics[u.key] = D.custom.topics[u.key] || []).push({ id: `c-${uid()}`, name });
+  buildModel(); D.settings.open[u.key] = true; persist(); render(); toast('Topic added');
+}
+async function addUnit(subjectId, courseId) {
+  const course = SUBJ[subjectId]?.courses.find(c => c.id === courseId); if (!course) return;
+  const name = await askText({ title: `Add your own unit to ${course.name}`, placeholder: 'Unit name', button: 'Add unit' });
+  if (!name) return;
+  const def = { id: `c-${uid()}`, subject: subjectId, course: courseId, name, year: D.settings.year || 1 };
+  D.custom.units.push(def);
+  buildModel();
+  const key = `${subjectId}/${courseId}/${def.id}`;
+  D.settings.open[key] = true; snapshotTrend(); persist(); render();
+  toast('Unit added. Add topics to it with “+ Add your own topic”.');
+}
+async function renameUnit(u) {
+  const def = D.custom.units.find(x => x.subject === u.subject.id && x.course === u.course.id && x.id === u.id); if (!def) return;
+  const name = await askText({ title: 'Rename unit', value: def.name, button: 'Rename' });
+  if (!name) return;
+  def.name = name; buildModel(); persist(); render();
+}
+async function deleteCustomUnit(key) {
+  const u = UNITS.get(key); if (!u || !u.custom) return;
+  const withProgress = u.topics.filter(t => D.topics[t.key]).length;
+  const ok = await confirmTyped({ title: `Delete unit “${u.name}”?`,
+    body: `This removes the unit, its ${plural(u.topics.length, 'topic')}${withProgress ? ` (${withProgress} with progress)` : ''}, its rating and notes.<br>It goes to the Trash in Settings, where you can restore it.` });
+  if (!ok) return;
+  const def = D.custom.units.find(x => `${x.subject}/${x.course}/${x.id}` === key);
+  const topics = {};
+  Object.keys(D.topics).filter(k => k.startsWith(`${key}/`)).forEach(k => { topics[k] = D.topics[k]; delete D.topics[k]; });
+  const payload = { def, unitData: D.units[key] || null, topics, customTopics: D.custom.topics[key] || null };
+  delete D.units[key]; delete D.custom.topics[key]; delete D.settings.open[key];
+  D.custom.units = D.custom.units.filter(x => x !== def);
+  const id = toTrash('customUnit', payload, `Unit: ${u.name} (${u.subject.name} · ${u.course.name})`);
+  buildModel(); snapshotTrend(); persist(); render();
+  toast('Unit moved to Trash', { label: 'Undo', fn: () => restoreTrash(id) });
+}
+async function deleteCustomTopic(tkey) {
+  const t = TOPICS.get(tkey); if (!t || !t.custom) return;
+  const ok = await confirmTyped({ title: `Delete topic “${t.name}”?`, body: `From ${esc(t.unit.name)}. It goes to the Trash, where you can restore it.` });
+  if (!ok) return;
+  const list = D.custom.topics[t.unit.key] || [], def = list.find(x => x.id === t.id);
+  D.custom.topics[t.unit.key] = list.filter(x => x !== def);
+  const payload = { unitKey: t.unit.key, def, topicKey: tkey, progress: D.topics[tkey] || null };
+  delete D.topics[tkey];
+  const id = toTrash('customTopic', payload, `Topic: ${t.name} (${t.unit.name})`);
+  buildModel(); snapshotTrend(); persist(); render();
+  toast('Topic moved to Trash', { label: 'Undo', fn: () => restoreTrash(id) });
+}
+
+/* ---------- resources ---------- */
+function searchName(name) { return name.replace(/^\d+(\.\d+)*\.?\s*/, '').split(':')[0].trim(); }
+function linkRow(l, opt = {}) {
+  return `<div class="lnk"><button class="lnk-main" data-action="open-link" data-url="${esc(l.url)}" title="${esc(l.url)}">
+      <span class="lnk-site">${esc(l.site)}</span><span class="lnk-label">${esc(l.label)}</span><span class="lnk-go">↗</span></button>
+    ${opt.menuKey ? `<button class="icon" data-action="link-menu" data-key="${esc(opt.menuKey)}" data-id="${esc(l.id)}" title="Link options">⋯</button>` : ''}</div>`;
+}
+function resourcesHTML(key) {
+  const t = TOPICS.get(key), u = t ? t.unit : UNITS.get(key);
+  const topicLinks = t ? RES.topics[t.key] || [] : [];
+  const unitLinks = RES.units[u.key] || [];
+  const own = D.links[key] || [];
+  const query = `${EXAM_LABEL[u.subject.id] || u.subject.name} ${searchName(t ? t.name : u.name)}`, q = encodeURIComponent(query);
+  const section = (title, rows) => (rows ? `<div class="res-sec"><div class="palcap">${title}</div>${rows}</div>` : '');
+  return section('This topic', topicLinks.map(l => linkRow(l)).join(''))
+    + section(t ? `Whole chapter · ${esc(u.name)}` : 'This chapter', unitLinks.map(l => linkRow(l)).join(''))
+    + section('Search', [
+      { site: 'YouTube', label: `“${query}”`, url: `https://www.youtube.com/results?search_query=${q}` },
+      { site: 'Google', label: `“${query}”`, url: `https://www.google.com/search?q=${q}` },
+    ].map(l => linkRow(l)).join(''))
+    + `<div class="res-sec"><div class="palcap">Your links</div>${own.length ? own.map(l => linkRow({ ...l, site: 'Yours' }, { menuKey: key })).join('') : empty('None yet. Add a worksheet, video or anything your teacher shares.')}</div>
+    <form data-form="link" data-key="${esc(key)}" class="form inline" autocomplete="off">
+      <input name="label" maxlength="80" placeholder="Name, e.g. Teacher's worksheet"><input name="url" maxlength="2000" placeholder="https://…" required>
+      <button class="primary" type="submit">Add link</button></form>
+    <p class="hint" style="margin:10px 0 0">Links open in your normal browser.${RES.checked ? ` Website links were checked on ${fmtDate(RES.checked, { day: 'numeric', month: 'short', year: 'numeric' })}; sites do occasionally move things.` : ''}</p>`;
+}
+function openResources(key) {
+  const t = TOPICS.get(key), u = t ? t.unit : UNITS.get(key);
+  if (!u) return;
+  closeMenu();
+  const m = openModal(`<div class="mcap">Resources</div><h3>${esc(t ? t.name : u.name)}</h3>
+    <p class="mtext">${esc(u.subject.name)} · ${esc(t ? u.name : u.course.name)}</p><div id="resBody"></div>`,
+    { wide: true, onClose: () => { UI.resModal = null; } });
+  const body = m.el.querySelector('#resBody');
+  UI.resModal = { key, draw: () => { body.innerHTML = resourcesHTML(key); } };
+  UI.resModal.draw();
+}
+async function deleteLink(key, id) {
+  const list = D.links[key] || [], link = list.find(l => l.id === id);
+  if (!link) return;
+  const ok = await confirmTyped({ title: `Delete the link “${link.label}”?`, body: `${esc(link.url)}<br>It goes to the Trash in Settings, where you can restore it.` });
+  if (!ok) return;
+  D.links[key] = list.filter(l => l !== link);
+  if (!D.links[key].length) delete D.links[key];
+  const tid = toTrash('link', { key, link }, `Link: ${link.label}`);
+  persist(); render();
+  if (UI.resModal) UI.resModal.draw();
+  toast('Link moved to Trash', { label: 'Undo', fn: () => { restoreTrash(tid); if (UI.resModal) UI.resModal.draw(); } });
 }
 
 const ACTIONS = {
