@@ -10,6 +10,53 @@ set "SCRIPT_DIR=%~dp0"
 set "REMOTE_NAME=origin"
 set "BRANCH_NAME=main"
 
+:: ==================================================
+:: Auto-update (set AUTO_UPDATE to true to pull the latest code at startup)
+:: ==================================================
+
+if not defined AUTO_UPDATE set "AUTO_UPDATE=false"
+set "CODE_REPO_URL=https://github.com/Stedel1-dev/study-tracker-code"
+set "CODE_BRANCH=main"
+
+if /i not "%AUTO_UPDATE%"=="true" goto SKIP_UPDATE
+
+where git >nul 2>nul
+if errorlevel 1 (
+    echo Auto-update: git is not installed. Skipping update.
+    goto SKIP_UPDATE
+)
+
+if not exist "%SCRIPT_DIR%.git" (
+    echo Auto-update: %SCRIPT_DIR% is not a git clone. Skipping update.
+    goto SKIP_UPDATE
+)
+
+echo.
+echo Checking for updates...
+
+set "OLD_HEAD="
+set "NEW_HEAD="
+for /f %%h in ('git -C "%SCRIPT_DIR%." rev-parse HEAD 2^>nul') do set "OLD_HEAD=%%h"
+
+git -C "%SCRIPT_DIR%." pull --ff-only "%CODE_REPO_URL%" "%CODE_BRANCH%"
+
+if errorlevel 1 (
+    echo Warning: update failed. Continuing with the current version.
+    goto SKIP_UPDATE
+)
+
+for /f %%h in ('git -C "%SCRIPT_DIR%." rev-parse HEAD 2^>nul') do set "NEW_HEAD=%%h"
+
+:: This launcher may itself have just changed, so run the new copy and stop.
+if defined OLD_HEAD if not "%OLD_HEAD%"=="%NEW_HEAD%" (
+    echo Updated; restarting launcher...
+    set "AUTO_UPDATE=false"
+    call "%~f0"
+    exit /b
+)
+
+:SKIP_UPDATE
+
 :: Data repo: the study-tracker-data folder next to this one (set DATA_REPO to override)
 if not defined DATA_REPO set "DATA_REPO=%SCRIPT_DIR%..\study-tracker-data"
 for %%i in ("%DATA_REPO%") do set "DATA_REPO=%%~fi"

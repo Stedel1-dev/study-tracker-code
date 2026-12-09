@@ -6,6 +6,32 @@ DATA_REPO="${DATA_REPO:-$(cd -P -- "$SCRIPT_DIR/.." && pwd)/study-tracker-data}"
 REMOTE_NAME="${REMOTE_NAME:-origin}"
 BRANCH_NAME="${BRANCH_NAME:-main}"
 
+# Auto-update: set to true (or export AUTO_UPDATE=true) to pull the latest code at startup.
+AUTO_UPDATE="${AUTO_UPDATE:-false}"
+CODE_REPO_URL="${CODE_REPO_URL:-https://github.com/Stedel1-dev/study-tracker-code}"
+CODE_BRANCH="${CODE_BRANCH:-main}"
+
+if [ "$AUTO_UPDATE" = "true" ]; then
+    if ! command -v git >/dev/null 2>&1; then
+        echo "Auto-update: git is not installed; skipping update." >&2
+    elif [ ! -d "$SCRIPT_DIR/.git" ]; then
+        echo "Auto-update: $SCRIPT_DIR is not a git clone; skipping update." >&2
+    else
+        echo "Checking for updates ($CODE_BRANCH)..."
+        oldHead="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+        if git -C "$SCRIPT_DIR" pull --ff-only "$CODE_REPO_URL" "$CODE_BRANCH"; then
+            newHead="$(git -C "$SCRIPT_DIR" rev-parse HEAD 2>/dev/null || true)"
+            if [ -n "$oldHead" ] && [ "$oldHead" != "$newHead" ]; then
+                # This launcher may itself have just changed, so start the new copy.
+                echo "Updated; restarting launcher..."
+                AUTO_UPDATE=false exec bash "$0" "$@"
+            fi
+        else
+            echo "Warning: update failed; continuing with the current version." >&2
+        fi
+    fi
+fi
+
 if [ ! -d "$DATA_REPO" ]; then
     echo "Error: data folder not found: $DATA_REPO" >&2
     echo "Clone study-tracker-data next to this folder, or set DATA_REPO." >&2
