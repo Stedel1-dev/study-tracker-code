@@ -48,7 +48,7 @@ canvas{display:block;width:100%;touch-action:none}
 #app{position:relative;display:grid;grid-template-columns:232px minmax(0,1fr);height:100vh}
 #side{background:color-mix(in srgb,var(--side) 92%,transparent);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:18px 12px 12px;min-height:0;overflow-y:auto}
 .brand{display:flex;align-items:center;gap:10px;font-weight:650;font-size:16px;letter-spacing:-.3px;padding:2px 10px 16px}
-.mark{width:9px;height:9px;background:var(--acc);border-radius:2px;transform:rotate(45deg);box-shadow:0 0 14px var(--acc);animation:pulse 3.4s ease-in-out infinite}
+.mark{width:9px;height:9px;background:#c8ff4d;border-radius:2px;transform:rotate(45deg);box-shadow:0 0 14px #c0f849;animation:pulse 3.4s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.45}}
 .search-btn{display:flex;align-items:center;gap:8px;width:100%;color:var(--dim);text-align:left;margin-bottom:14px;background:#0f1218;padding:7px 10px}
 .search-btn span{flex:1}

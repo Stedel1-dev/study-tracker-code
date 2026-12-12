@@ -37,6 +37,11 @@ REMOTE_NAME="${REMOTE_NAME:-origin}"
 BRANCH_NAME="${BRANCH_NAME:-main}"
 
 # Auto-update: set to true (or export AUTO_UPDATE=true) to pull the latest code at startup.
+# Order: environment variable, then <data folder>/auto-update.txt (contains true or false), then false.
+AUTO_UPDATE="${AUTO_UPDATE:-}"
+if [ -z "$AUTO_UPDATE" ] && [ -f "$DATA_REPO/auto-update.txt" ]; then
+    AUTO_UPDATE="$(tr -d '[:space:]' < "$DATA_REPO/auto-update.txt" | tr '[:upper:]' '[:lower:]')"
+fi
 AUTO_UPDATE="${AUTO_UPDATE:-false}"
 CODE_REPO_URL="${CODE_REPO_URL:-https://github.com/Stedel1-dev/study-tracker-code}"
 CODE_BRANCH="${CODE_BRANCH:-main}"

@@ -14,7 +14,16 @@ set "BRANCH_NAME=main"
 :: Auto-update (set AUTO_UPDATE to true to pull the latest code at startup)
 :: ==================================================
 
+rem Data repo: the study-tracker-data folder next to this one (set DATA_REPO to override).
+rem Resolved first because the auto-update setting is read from it.
+if not defined DATA_REPO set "DATA_REPO=%SCRIPT_DIR%..\study-tracker-data"
+for %%i in ("%DATA_REPO%") do set "DATA_REPO=%%~fi"
+if "%DATA_REPO:~-1%"=="\" set "DATA_REPO=%DATA_REPO:~0,-1%"
+
+rem AUTO_UPDATE order: environment variable, then <data folder>\auto-update.txt (contains true or false), then false.
+if not defined AUTO_UPDATE if exist "%DATA_REPO%\auto-update.txt" set /p AUTO_UPDATE=<"%DATA_REPO%\auto-update.txt"
 if not defined AUTO_UPDATE set "AUTO_UPDATE=false"
+set "AUTO_UPDATE=%AUTO_UPDATE: =%"
 set "CODE_REPO_URL=https://github.com/Stedel1-dev/study-tracker-code"
 set "CODE_BRANCH=main"
 
@@ -56,13 +65,6 @@ if defined OLD_HEAD if not "%OLD_HEAD%"=="%NEW_HEAD%" (
 )
 
 :SKIP_UPDATE
-
-:: Data repo: the study-tracker-data folder next to this one (set DATA_REPO to override)
-if not defined DATA_REPO set "DATA_REPO=%SCRIPT_DIR%..\study-tracker-data"
-for %%i in ("%DATA_REPO%") do set "DATA_REPO=%%~fi"
-
-:: Remove trailing backslash
-if "%DATA_REPO:~-1%"=="\" set "DATA_REPO=%DATA_REPO:~0,-1%"
 
 if not exist "%DATA_REPO%\" (
     echo Error: data folder not found: %DATA_REPO%
