@@ -81,6 +81,7 @@ const DEFAULT_THEME = {
   bg: '#08090c',
   panel: '#0f1116',
   text: '#eef1f6',
+  ambientGlow: true,
 };
 const THEME_PRESETS = [
   { id: 'acid-lime', name: 'Acid Lime', colors: { ...DEFAULT_THEME } },
@@ -156,6 +157,7 @@ function applyAppearance() {
   root.setProperty('--panel2', `color-mix(in srgb, ${panel} 82%, ${tx} 18%)`);
   root.setProperty('--side', `color-mix(in srgb, ${bg} 78%, ${panel} 22%)`);
   root.setProperty('--tx', tx);
+  document.body.classList.toggle('no-ambient', th.ambientGlow === false);
 
   const sc = D.settings.subjectColors || {};
   for (const s of Object.values(SUBJ)) {
@@ -382,14 +384,28 @@ function scopeKeys() {
 const topicsOf = units => units.flatMap(u => u.topics);
 const unitsFor = (subjectId, year = D.settings.year) =>
   [...UNITS.values()].filter(u => u.subject.id === subjectId && !isHidden(u) && unitHasYear(u, year));
+const isTaughtOrDone = t => (t.unit.type === 'checklist' ? stageOf(t.key) >= 4 : stageFlagsOf(t.key).taught);
 function stageCounts(topics) {
   const c = [0, 0, 0, 0, 0];
-  for (const t of topics) { const s = stageOf(t.key); c[t.unit.type === 'checklist' ? (s >= 4 ? 4 : 0) : s]++; }
+  for (const t of topics) {
+    if (t.unit.type === 'checklist') {
+      c[stageOf(t.key) >= 4 ? 4 : 0]++;
+      continue;
+    }
+    const f = stageFlagsOf(t.key);
+    if (f.taught) c[1]++;
+    if (f.notes) c[2]++;
+    if (f.practiced) c[3]++;
+    if (f.confident) c[4]++;
+    if (!f.taught && !f.notes && !f.practiced && !f.confident) c[0]++;
+  }
+  c.total = topics.length;
+  c.taught = topics.filter(isTaughtOrDone).length;
   return c;
 }
 function progressPct(topics) {
   if (!topics.length) return 0;
-  return Math.round(topics.reduce((a, t) => a + stageOf(t.key), 0) / (topics.length * 4) * 100);
+  return Math.round(topics.filter(isTaughtOrDone).length / topics.length * 100);
 }
 function greenPct(units) {
   const rated = topicsOf(units.filter(u => u.type !== 'checklist')).filter(t => ragOf(t.key));
@@ -892,8 +908,9 @@ function toast(msg, action) {
 
 /* ---------- shared bits of markup ---------- */
 function stageBar(counts, cls = '') {
-  const total = counts.reduce((a, b) => a + b, 0) || 1;
-  return `<div class="sbar ${cls}">${[4, 3, 2, 1].map(s => counts[s] ? `<i style="width:${counts[s] / total * 100}%;background:${STAGES[s].color}"></i>` : '').join('')}</div>`;
+  const total = (counts.total ?? counts.reduce((a, b) => a + b, 0)) || 1;
+  const taught = counts.taught ?? counts[1];
+  return `<div class="sbar ${cls}">${taught ? `<i style="width:${taught / total * 100}%;background:${STAGES[1].color}"></i>` : ''}</div>`;
 }
 function stageLegend(counts) {
   return `<div class="legend">${[1, 2, 3, 4].map(s => `<span><i style="background:${STAGES[s].color}"></i>${STAGES[s].label} <b>${counts[s]}</b></span>`).join('')}<span><i style="background:${STAGES[0].color}"></i>Not started <b>${counts[0]}</b></span></div>`;
@@ -1284,6 +1301,7 @@ function appearanceCard() {
     <div class="preset-row">${THEME_PRESETS.map(p => `<button type="button" class="sm preset-btn" data-action="apply-preset" data-preset="${esc(p.id)}">
       <span class="preset-swatches"><i style="background:${p.colors.primary}"></i><i style="background:${p.colors.secondary}"></i><i style="background:${p.colors.tertiary}"></i></span>
       <span>${esc(p.name)}</span></button>`).join('')}</div>
+    <label class="ambient-opt"><input type="checkbox" id="toggleAmbient" ${th.ambientGlow !== false ? 'checked' : ''}><span>Show ambient top glow (primary & secondary colours)</span></label>
     <div class="hex-grid">${themeSlots.map(([key, label]) => {
       const val = normalizeHex(th[key], DEFAULT_THEME[key]);
       return `<label class="hex-item"><span>${esc(label)}</span><div class="hex-ctrl">
@@ -1952,6 +1970,10 @@ document.addEventListener('change', e => {
     if (target) target.innerHTML = unitOptions(el.value);
   } else if (el.id === 'orbitSel') {
     UI.orbitSel = el.value;
+  } else if (el.id === 'toggleAmbient') {
+    D.settings.theme = { ...DEFAULT_THEME, ...(D.settings.theme || {}), ambientGlow: el.checked };
+    applyAppearance();
+    persist();
   }
 });
 document.addEventListener('keydown', e => {

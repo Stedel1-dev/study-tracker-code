@@ -11,6 +11,7 @@ body{background:var(--bg);color:var(--tx);overflow:hidden;
 body::before{content:'';position:fixed;inset:0;pointer-events:none;
   background:radial-gradient(900px 520px at 85% -12%,color-mix(in srgb,var(--acc) 9%,transparent),transparent 62%),
              radial-gradient(760px 460px at 25% -8%,color-mix(in srgb,var(--acc2) 8%,transparent),transparent 60%)}
+body.no-ambient::before{display:none}
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:#232834;border-radius:10px;border:2px solid var(--bg)}
 ::-webkit-scrollbar-track{background:transparent}
@@ -255,6 +256,8 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.2)}
 
 /* ---------- theme & hex controls in settings ---------- */
 .preset-row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.ambient-opt{display:inline-flex;align-items:center;gap:8px;margin-bottom:12px;font-size:12.5px;color:var(--dim);cursor:pointer;user-select:none}
+.ambient-opt input[type=checkbox]{width:15px;height:15px;accent-color:var(--acc);cursor:pointer;margin:0}
 .preset-btn{display:inline-flex;align-items:center;gap:8px;padding:5px 11px;font-size:12px}
 .preset-swatches{display:inline-flex;gap:3px}
 .preset-swatches i{width:10px;height:10px;border-radius:2px;display:inline-block}
