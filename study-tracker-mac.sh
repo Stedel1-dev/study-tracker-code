@@ -85,6 +85,8 @@ pullData() {
     echo "Pulling latest data from GitHub ($REMOTE_NAME/$BRANCH_NAME)..."
     if ! git -C "$DATA_REPO" pull --rebase --autostash "$REMOTE_NAME" "$BRANCH_NAME"; then
         echo "Warning: git pull failed; continuing with local data." >&2
+        # A pull that stopped on a conflict leaves a rebase half-done; undo it so local data stays intact
+        git -C "$DATA_REPO" rebase --abort >/dev/null 2>&1 || true
     fi
 }
 
@@ -101,18 +103,39 @@ pushData() {
 
     echo "Syncing data to GitHub ($REMOTE_NAME/$BRANCH_NAME)..."
     git -C "$DATA_REPO" add -A -- data/data.json
-
-    if git -C "$DATA_REPO" diff --cached --quiet; then
-        echo "No changes to data/data.json to push."
-        return 0
+    # Curriculum files sync too (only if the folder exists - git add fails on a missing path)
+    if [ -d "$DATA_REPO/curriculum" ]; then
+        git -C "$DATA_REPO" add -A -- curriculum
     fi
 
-    git -C "$DATA_REPO" commit -m "Sync study data ($(date '+%Y-%m-%d %H:%M:%S'))"
+    local ahead
+    if git -C "$DATA_REPO" diff --cached --quiet; then
+        # Nothing new this session - but upload any earlier commit that never reached GitHub (e.g. made offline)
+        ahead="$(git -C "$DATA_REPO" rev-list --count "$REMOTE_NAME/$BRANCH_NAME..HEAD" 2>/dev/null || echo 0)"
+        if [ "$ahead" = "0" ]; then
+            echo "No changes to push."
+            return 0
+        fi
+        echo "Uploading earlier changes that were not pushed yet..."
+    else
+        git -C "$DATA_REPO" commit -m "Sync study data ($(date '+%Y-%m-%d %H:%M:%S'))"
+    fi
 
     if ! git -C "$DATA_REPO" push "$REMOTE_NAME" "$BRANCH_NAME"; then
-        echo "Push rejected or failed; rebasing onto $REMOTE_NAME/$BRANCH_NAME and retrying..."
-        git -C "$DATA_REPO" pull --rebase --autostash "$REMOTE_NAME" "$BRANCH_NAME"
-        git -C "$DATA_REPO" push "$REMOTE_NAME" "$BRANCH_NAME"
+        # Another device pushed in the meantime, or we were offline. This device's data wins:
+        # bring their history in but keep our files. Nothing is force-pushed, and the other
+        # version stays in git history if it is ever needed.
+        echo "Push rejected or failed; keeping this device's data and retrying..."
+        if git -C "$DATA_REPO" fetch "$REMOTE_NAME" "$BRANCH_NAME"; then
+            git -C "$DATA_REPO" merge -s ours -m "Keep data from this device ($(date '+%Y-%m-%d %H:%M:%S'))" FETCH_HEAD || true
+            if ! git -C "$DATA_REPO" push "$REMOTE_NAME" "$BRANCH_NAME"; then
+                echo "Warning: push failed; your changes are saved on this device and will upload next time." >&2
+                return 0
+            fi
+        else
+            echo "Warning: could not reach GitHub; your changes are saved on this device and will upload next time." >&2
+            return 0
+        fi
     fi
 
     echo "GitHub sync complete."
