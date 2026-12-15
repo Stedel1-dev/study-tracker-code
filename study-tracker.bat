@@ -94,6 +94,8 @@ git -C "%DATA_REPO%" pull --rebase --autostash "%REMOTE_NAME%" "%BRANCH_NAME%"
 
 if errorlevel 1 (
     echo Warning: Git pull failed. Continuing with local data.
+    rem A pull that stopped on a conflict leaves a rebase half-done; undo it so local data stays intact
+    git -C "%DATA_REPO%" rebase --abort >nul 2>nul
 )
 
 :: ==================================================
@@ -124,13 +126,28 @@ git -C "%DATA_REPO%" add -A -- data/data.json
 
 if errorlevel 1 goto PUSH_ERROR
 
+:: Curriculum files sync too (only if the folder exists - git add fails on a missing path)
+if exist "%DATA_REPO%\curriculum\" git -C "%DATA_REPO%" add -A -- curriculum
+
+if errorlevel 1 goto PUSH_ERROR
+
 git -C "%DATA_REPO%" diff --cached --quiet
 
-if not errorlevel 1 (
-    echo No changes to data/data.json to push.
+if errorlevel 1 goto DO_COMMIT
+
+:: Nothing new this session - but upload any earlier commit that never reached GitHub (e.g. made offline)
+set "AHEAD=0"
+for /f %%c in ('git -C "%DATA_REPO%" rev-list --count "%REMOTE_NAME%/%BRANCH_NAME%..HEAD" 2^>nul') do set "AHEAD=%%c"
+
+if "%AHEAD%"=="0" (
+    echo No changes to push.
     goto END
 )
 
+echo Uploading earlier changes that were not pushed yet...
+goto DO_PUSH
+
+:DO_COMMIT
 :: Create commit
 for /f "tokens=1-3 delims=/ " %%a in ("%date%") do set "DATE_PART=%%c-%%b-%%a"
 for /f "tokens=1-3 delims=:." %%a in ("%time%") do set "TIME_PART=%%a:%%b:%%c"
@@ -139,15 +156,20 @@ git -C "%DATA_REPO%" commit -m "Sync study data (%DATE_PART% %TIME_PART%)"
 
 if errorlevel 1 goto PUSH_ERROR
 
+:DO_PUSH
 :: Push to GitHub
 git -C "%DATA_REPO%" push "%REMOTE_NAME%" "%BRANCH_NAME%"
 
 if errorlevel 1 (
-    echo Push failed. Rebasing and retrying...
+    echo Push rejected or failed. Keeping this device's data and retrying...
 
-    git -C "%DATA_REPO%" pull --rebase --autostash "%REMOTE_NAME%" "%BRANCH_NAME%"
+    rem Another device pushed in the meantime, or we were offline. This device data wins:
+    rem bring their history in but keep our files. Nothing is force-pushed.
+    git -C "%DATA_REPO%" fetch "%REMOTE_NAME%" "%BRANCH_NAME%"
 
     if errorlevel 1 goto PUSH_ERROR
+
+    git -C "%DATA_REPO%" merge -s ours -m "Keep data from this device" FETCH_HEAD
 
     git -C "%DATA_REPO%" push "%REMOTE_NAME%" "%BRANCH_NAME%"
 
