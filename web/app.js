@@ -46,6 +46,7 @@ const ICON = {
   overview: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'),
   log: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   scores: svg('<path d="M3 20h18M6 16v-5M11 16V6M16 16v-8M21 16v-3"/>'),
+  tests: svg('<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
   settings: svg('<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>'),
 };
 
@@ -105,7 +106,7 @@ function freshData() {
   return {
     version: DATA_VERSION, created: Date.now(),
     units: {}, topics: {}, custom: { units: [], topics: {} },
-    log: [], scores: [], trend: [], activity: {}, trash: [], links: {},
+    log: [], scores: [], trend: [], activity: {}, trash: [], links: {}, tests: {},
     exams: [{ id: uid(), name: 'A-level exams start (estimate, update when the timetable is out)', date: '2028-05-15' }],
     settings: {
       view: 'overview', year: 1, scope: 'current', open: {}, collapsed: {}, timer: null, hideIntro: false, dueMode: 'chapter',
@@ -124,7 +125,7 @@ function migrate(d) {
   out.settings.theme = { ...DEFAULT_THEME, ...(d.settings.theme || {}) };
   out.settings.subjectColors = { ...(out.settings.subjectColors || {}) };
   for (const k of ['log', 'scores', 'exams', 'trend', 'trash']) if (!Array.isArray(out[k])) out[k] = [];
-  for (const k of ['units', 'topics', 'activity', 'links']) if (!out[k] || typeof out[k] !== 'object') out[k] = {};
+  for (const k of ['units', 'topics', 'activity', 'links', 'tests']) if (!out[k] || typeof out[k] !== 'object') out[k] = {};
   for (const t of Object.values(out.topics)) if (t && t.conf && !t.rag) t.rag = ragFromNumber(t.conf);
   for (const u of Object.values(out.units)) if (u && u.conf && !u.rag) u.rag = ragFromNumber(u.conf);
   out.version = DATA_VERSION;
@@ -578,7 +579,7 @@ function setTopicRag(tkey, rag) {
     const next = { ...cur }; delete next.rag; delete next.conf; delete next.reviewedAt;
     if (next.stage || next.note || next.year) D.topics[tkey] = next; else delete D.topics[tkey];
   }
-  autoTouch(tkey, true); recordStudied(tkey); markActivity(); snapshotTrend(); persist();
+  autoTouch(tkey, true); recordStudied(tkey); markActivity(); autoScheduleTests(tkey); snapshotTrend(); persist();
 }
 function recordStudied(tkey) {
   const s = D.settings.timer, t = TOPICS.get(tkey);
@@ -967,10 +968,12 @@ function topicRow(t, opt = {}) {
   const note = (p && p.note) || '', open = UI.openNotes.has(t.key);
   const rv = topicReview(t);
   const linkCount = (RES.topics[t.key] || []).length + (D.links[t.key] || []).length;
+  const tchip = opt.context || u.type === 'checklist' ? '<span></span>' : testChip(t.key);
   const line = [status, rv ? (rv.due ? '<b class="due">review due</b>' : `next review in ${rv.diff}d`) : ''].filter(Boolean).join(' · ');
   return `<div class="trow${opt.stack ? ' stack' : ''}" data-topic-row="${esc(t.key)}">
     <div class="tname">${opt.context ? `<button class="tctx" data-action="open-topic" data-topic="${esc(t.key)}" title="Open in ${esc(u.subject.name)}"><i class="dot" style="background:${u.subject.color}"></i>${esc(u.subject.name)} · ${esc(u.name)}</button>` : ''}
       <span>${esc(t.name)}</span>${line ? `<small>${line}</small>` : ''}</div>
+    ${tchip}
     <div class="tmeta-left">
       <button type="button" class="tyear y${ty}" data-action="toggle-topic-year" data-topic="${esc(t.key)}" title="Topic year (click to switch Year 1 / Year 2)">Y${ty}</button>
     </div>
@@ -1049,13 +1052,129 @@ function weekCard() {
     ${ids.map(id => `<div class="hb"><span>${esc(subj(id).name)}</span><div class="hbt"><i style="width:${(w.per[id] || 0) / max * 100}%;background:${subj(id).color}"></i></div><b>${w.per[id] ? fmtMins(w.per[id]) : '–'}</b></div>`).join('')}
     <div class="streak">${st ? `<b>${st}</b>-day streak` : 'No streak yet. Update or log something today to start one.'} · ${plural(w.sessions, 'session')} logged this week</div>`;
 }
-function markChapterReviewed(key) {
-  const u = UNITS.get(key); if (!u) return;
-  const rated = ratedTopics(u);
-  if (!rated.length) return toast('Rate some topics in this chapter first');
-  rated.forEach(t => { D.topics[t.key].reviewedAt = Date.now(); });
-  markActivity(); persist(); render();
-  toast(`Marked ${plural(rated.length, 'topic')} in “${u.name}” as reviewed`);
+/* ---------- scheduled tests ---------- */
+/* Days from "rated" to the suggested test date, per colour. Edit these to taste. */
+const TEST_DAYS = { red: RAG.red.days, amber: RAG.amber.days, green: RAG.green.days, none: 7 };
+const testOf = key => (D.tests && D.tests[key]) || null;
+const inDays = n => (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : n > 1 ? `in ${n} days` : `${-n} days ago`);
+const shortIn = n => (n === 0 ? 'today' : n > 0 ? `in ${n}d` : `${-n}d late`);
+const weekLabel = w => (w === 0 ? 'This week' : `+${w} ${w === 1 ? 'week' : 'weeks'}`);
+const suggestedDate = rag => addDays(todayISO(), TEST_DAYS[rag] != null ? TEST_DAYS[rag] : TEST_DAYS.none);
+function unitRag(u) {          /* one colour for a whole chapter, from its topics' average */
+  const c = confOf(u);
+  return !c ? '' : c >= 0.85 ? 'green' : c >= 0.45 ? 'amber' : 'red';
+}
+function setTest(key, date, manual) { D.tests = D.tests || {}; D.tests[key] = { date, manual: !!manual }; }
+function clearTest(key) { if (D.tests) delete D.tests[key]; }
+/* Called when a topic is (re)rated: refresh the automatic test dates. Dates you picked yourself are never touched. */
+function autoScheduleTests(tkey) {
+  const t = TOPICS.get(tkey); if (!t || t.unit.type === 'checklist') return;
+  const cur = testOf(tkey), rag = ragOf(tkey);
+  if (!cur || !cur.manual) { if (rag) setTest(tkey, suggestedDate(rag), false); else clearTest(tkey); }
+  const u = t.unit, uc = testOf(u.key), ur = unitRag(u);
+  const allRated = u.topics.length > 0 && u.topics.every(x => ragOf(x.key));
+  if (!uc || !uc.manual) { if (allRated && ur) setTest(u.key, suggestedDate(ur), false); else clearTest(u.key); }
+}
+function testsDueCount() {
+  const today = todayISO();
+  return Object.entries(D.tests || {}).filter(([k, v]) => (TOPICS.has(k) || UNITS.has(k)) && v.date <= today).length;
+}
+function testChip(key, full = false) {
+  const tt = testOf(key), n = tt ? dayDiff(todayISO(), tt.date) : null;
+  const what = TOPICS.has(key) ? 'End-of-topic test' : 'End-of-chapter test';
+  const cls = ['tchip', full ? 'full sm ghost' : '', tt ? 'set' : '', tt && n < 0 ? 'late' : '', tt && n === 0 ? 'today' : ''].filter(Boolean).join(' ');
+  const text = !tt ? (full ? '+ Schedule chapter test' : '+ Test')
+    : full ? `Chapter test · ${fmtDate(tt.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${inDays(n)}`
+    : `Test ${fmtDate(tt.date, { weekday: 'short' })} · ${shortIn(n)}`;
+  const title = tt
+    ? `${what}: ${fmtDate(tt.date, { weekday: 'long', day: 'numeric', month: 'long' })} (${inDays(n)})${tt.manual ? '' : ', set from the rating'}. Click to change.`
+    : `Schedule an ${what.toLowerCase()}`;
+  return `<button type="button" class="${cls}" data-action="test-pick" data-key="${esc(key)}" title="${esc(title)}">${esc(text)}</button>`;
+}
+function openTestPicker(anchor, key) {
+  closeMenu();
+  const t = TOPICS.get(key), u = t ? t.unit : UNITS.get(key); if (!u) return;
+  const today = todayISO(), wk0 = weekStart(today), cur = testOf(key);
+  const rag = t ? ragOf(key) : unitRag(u), suggest = suggestedDate(rag);
+  let week = cur ? Math.max(0, Math.round(dayDiff(wk0, weekStart(cur.date)) / 7)) : 0;
+  const m = document.createElement('div');
+  m.className = 'menu testpick';
+  const draw = () => {
+    const days = Array.from({ length: 7 }, (_, i) => addDays(addDays(wk0, week * 7), i));
+    m.innerHTML = `<div class="tp-nav"><button type="button" data-w="-1" ${week === 0 ? 'disabled' : ''} title="Previous week">‹</button>
+        <div class="tp-week"><b>${weekLabel(week)}</b><small>${fmtDate(days[0])} – ${fmtDate(days[6])}</small></div>
+        <button type="button" data-w="1" title="Next week">›</button></div>
+      <div class="tp-days">${days.map(d => {
+        const n = dayDiff(today, d);
+        return `<button type="button" class="tp-day${cur && cur.date === d ? ' on' : ''}${n === 0 ? ' today' : ''}" data-day="${d}" ${n < 0 ? 'disabled' : ''}><span>${fmtDate(d, { weekday: 'short' })}</span><em>${fmtDate(d)}</em><small>${n < 0 ? '' : inDays(n)}</small></button>`;
+      }).join('')}</div>
+      <div class="tp-foot"><button type="button" data-suggest><b>Use suggested:</b> ${fmtDate(suggest, { weekday: 'short', day: 'numeric', month: 'short' })} · ${inDays(dayDiff(today, suggest))}<small>${rag ? `${RAG[rag].label} rating` : 'not rated yet'}, so ${TEST_DAYS[rag] != null ? TEST_DAYS[rag] : TEST_DAYS.none} days</small></button>
+        ${cur ? '<button type="button" class="danger" data-clear>Remove test</button>' : ''}</div>`;
+  };
+  draw();
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.left = `${Math.max(8, Math.min(r.right - m.offsetWidth, innerWidth - m.offsetWidth - 8))}px`;
+  m.style.top = `${r.bottom + m.offsetHeight + 8 > innerHeight ? Math.max(8, r.top - m.offsetHeight - 4) : r.bottom + 4}px`;
+  m.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    if (b.dataset.w) { week = Math.max(0, Math.min(52, week + Number(b.dataset.w))); draw(); return; }
+    const name = t ? t.name : u.name;
+    if (b.dataset.day) {
+      closeMenu(); setTest(key, b.dataset.day, true); persist(); render();
+      toast(`Test for “${name}” set for ${fmtDate(b.dataset.day, { weekday: 'long', day: 'numeric', month: 'short' })} (${inDays(dayDiff(todayISO(), b.dataset.day))})`);
+    } else if (b.hasAttribute('data-suggest')) {
+      closeMenu(); setTest(key, suggest, false); persist(); render();
+      toast(`Test for “${name}” set for ${fmtDate(suggest, { weekday: 'long', day: 'numeric', month: 'short' })} (${inDays(dayDiff(todayISO(), suggest))})`);
+    } else if (b.hasAttribute('data-clear')) {
+      closeMenu(); clearTest(key); persist(); render();
+      toast(`Test for “${name}” removed`);
+    }
+  });
+  openMenuEl = m;
+}
+function testEntries() {
+  const today = todayISO(), out = [];
+  for (const [key, tt] of Object.entries(D.tests || {})) {
+    const t = TOPICS.get(key), u = t ? t.unit : UNITS.get(key);
+    if (!u || isHidden(u) || u.type === 'checklist' || !tt || !tt.date) continue;
+    out.push({ key, tt, t, u, n: dayDiff(today, tt.date) });
+  }
+  return out.sort((a, b) => (a.tt.date < b.tt.date ? -1 : a.tt.date > b.tt.date ? 1 : a.u.subject.name.localeCompare(b.u.subject.name) || (a.t ? a.t.name : a.u.name).localeCompare(b.t ? b.t.name : b.u.name)));
+}
+function testRow(x) {
+  const { key, tt, t, u, n } = x, rag = t ? ragOf(key) : unitRag(u);
+  const open = t ? `data-action="open-topic" data-topic="${esc(key)}"` : `data-action="open-unit" data-unit="${esc(key)}"`;
+  return `<div class="trowt${n < 0 ? ' late' : n === 0 ? ' today' : ''}">
+    <div class="tdate"><b>${fmtDate(tt.date, { weekday: 'short' })}</b><span>${fmtDate(tt.date)}</span></div>
+    <button class="mname" ${open}>${esc(t ? t.name : u.name)}<small>${t ? `${esc(u.name)} · end-of-topic test` : `${esc(u.course.name)} · end-of-chapter test`}${tt.manual ? '' : ' · from rating'}</small></button>
+    ${pill(u.subject)}
+    <span class="tin">${inDays(n)}</span>
+    ${rag ? `<span class="pill" style="--pc:${RAG[rag].color}">${RAG[rag].label}</span>` : '<span></span>'}
+    <div class="tact"><button class="sm ghost" data-action="test-pick" data-key="${esc(key)}">Change</button><button class="sm ghost" data-action="test-done" data-key="${esc(key)}">Done</button></div>
+  </div>`;
+}
+function viewTests() {
+  const list = testEntries(), wk0 = weekStart(), groups = [];
+  const add = (label, sub, items) => { if (items.length) groups.push({ label, sub, items }); };
+  add('Overdue', 'the day has passed', list.filter(x => x.n < 0));
+  add('Today', '', list.filter(x => x.n === 0));
+  const byWeek = new Map();
+  for (const x of list.filter(x => x.n > 0)) {
+    const w = Math.round(dayDiff(wk0, weekStart(x.tt.date)) / 7);
+    if (!byWeek.has(w)) byWeek.set(w, []);
+    byWeek.get(w).push(x);
+  }
+  [...byWeek.keys()].sort((a, b) => a - b).forEach(w =>
+    add(w === 0 ? 'Rest of this week' : weekLabel(w), `${fmtDate(addDays(wk0, w * 7))} – ${fmtDate(addDays(wk0, w * 7 + 6))}`, byWeek.get(w)));
+  const soon = list.filter(x => x.n >= 0 && x.n <= 7).length;
+  return `
+  <header class="page-h"><div><h1>Scheduled tests</h1><div class="sub">End-of-topic and end-of-chapter tests. Rating a topic schedules one for you; change the day any time from the topic or the chapter.</div></div></header>
+  <section class="card">
+    <div class="card-h"><h2>${list.length ? `${plural(list.length, 'test')} · ${soon} in the next 7 days` : 'Nothing scheduled'}</h2></div>
+    ${groups.length ? groups.map(g => `<div class="tgroup"><div class="tgroup-h"><b>${g.label}</b><small>${g.sub}</small><span class="count">${g.items.length}</span></div>${g.items.map(testRow).join('')}</div>`).join('')
+      : empty('No tests scheduled yet. Rate a topic red, amber or green and a test appears here, or use <b>+ Test</b> next to any topic or <b>Schedule chapter test</b> at the bottom of a chapter.')}
+  </section>`;
 }
 
 function viewSubject(id) {
@@ -1127,8 +1246,8 @@ function unitCard(u) {
       <div class="uactions">
         <button class="sm ghost" data-action="add-topic" data-unit="${esc(u.key)}">+ Add your own topic</button>
         <button class="sm ghost" data-action="open-resources" data-key="${esc(u.key)}">↗ Resources${(RES.units[u.key] || []).length + (D.links[u.key] || []).length ? ` (${(RES.units[u.key] || []).length + (D.links[u.key] || []).length})` : ''}</button>
-        ${isChk || !rated.length ? '' : `<button class="sm ghost" data-action="chapter-reviewed" data-unit="${esc(u.key)}">Mark chapter reviewed</button>`}
         <button class="sm ghost" data-action="log-unit" data-unit="${esc(u.key)}">Log study</button>
+        ${isChk ? '' : testChip(u.key, true)}
       </div>
       <textarea class="notes" data-unit="${esc(u.key)}" rows="2" placeholder="Notes: what's tricky, textbook pages, questions for your teacher…">${esc(d.notes || '')}</textarea>
     </div>` : ''}
@@ -1416,7 +1535,7 @@ function renderNav() {
     + '<div class="nav-cap">Subjects</div>'
     + Object.values(SUBJ).map(s => item(`subject:${s.id}`, s.name, `<i class="dot" style="background:${s.color}"></i>`, unitsFor(s.id, 0).reduce((a, u) => a + ((reviewState(u) || {}).dueCount || 0), 0))).join('')
     + '<div class="nav-cap">Track</div>'
-    + item('log', 'Study log', ICON.log) + item('scores', 'Scores', ICON.scores) + item('settings', 'Settings', ICON.settings);
+    + item('log', 'Study log', ICON.log) + item('scores', 'Scores', ICON.scores) + item('tests', 'Scheduled tests', ICON.tests, testsDueCount()) + item('settings', 'Settings', ICON.settings);
   const t = D.settings.timer;
   $('#sideTimer').innerHTML = t ? `<button class="side-timer" data-action="nav" data-view="overview"><i></i><span data-timer>${fmtClock(Date.now() - t.start)}</span><small>studying</small></button>` : '';
 }
@@ -1445,7 +1564,7 @@ function renderNow() {
   const caret = focusId && typeof active.selectionStart === 'number' ? active.selectionStart : null;
   renderNav();
   const html = view === 'overview' ? viewOverview() : view.startsWith('subject:') ? viewSubject(view.slice(8))
-    : view === 'log' ? viewLog() : view === 'scores' ? viewScores() : view === 'settings' ? viewSettings() : (D.settings.view = 'overview', viewOverview());
+    : view === 'log' ? viewLog() : view === 'scores' ? viewScores() : view === 'tests' ? viewTests() : view === 'settings' ? viewSettings() : (D.settings.view = 'overview', viewOverview());
   const banner = UI.warning ? `<div class="banner"><span>${esc(UI.warning)}</span><button class="sm" data-action="nav" data-view="settings">Open backups</button><button class="icon" data-action="dismiss-warning">✕</button></div>` : '';
   $('#view').innerHTML = banner + html;
   main.scrollTop = sameView ? scroll : 0;
@@ -1558,7 +1677,6 @@ function planSession() {
 function unitMenu(anchor, u) {
   if (!u) return;
   const yr = yearOf(u), other = yr === 1 ? 2 : 1, items = [];
-  if (u.type !== 'checklist' && ratedTopics(u).length) items.push({ label: 'Mark chapter reviewed today', fn: () => markChapterReviewed(u.key) });
   items.push({ label: 'Log study for this unit', fn: () => ACTIONS['log-unit']({ dataset: { unit: u.key } }) });
   items.push('-');
   items.push({ label: `Move to Year ${other}`, fn: () => {
@@ -1756,7 +1874,12 @@ const ACTIONS = {
     openMenu(el, [{ label: 'Delete link…', danger: true, fn: () => deleteLink(key, id) }]);
   },
   'due-mode'(el) { D.settings.dueMode = el.dataset.mode; render(); persist(); },
-  'chapter-reviewed'(el) { markChapterReviewed(el.dataset.unit); },
+  'test-pick'(el) { openTestPicker(el, el.dataset.key); },
+  'test-done'(el) {
+    const key = el.dataset.key, prev = testOf(key); if (!prev) return;
+    clearTest(key); persist(); render();
+    toast('Test marked done', { label: 'Undo', fn: () => { setTest(key, prev.date, prev.manual); persist(); render(); } });
+  },
   'unit-menu'(el) { unitMenu(el, UNITS.get(el.dataset.unit)); },
   'add-topic'(el) { const u = UNITS.get(el.dataset.unit); if (u) addTopic(u); },
   'add-unit'(el) { addUnit(el.dataset.subject, el.dataset.course); },
