@@ -66,12 +66,7 @@ if defined OLD_HEAD if not "%OLD_HEAD%"=="%NEW_HEAD%" (
 
 :SKIP_UPDATE
 
-if not exist "%DATA_REPO%\" (
-    echo Error: data folder not found: %DATA_REPO%
-    echo Clone study-tracker-data next to this folder, or set DATA_REPO.
-    pause
-    exit /b 1
-)
+if not exist "%DATA_REPO%\" goto NO_DATA
 
 :: ==================================================
 :: Check Git repository
@@ -199,3 +194,16 @@ echo.
 echo Study Tracker closed.
 
 exit /b %APP_STATUS%
+
+:: ==================================================
+:: Data folder missing (shown as a message box, because this launcher usually runs with no visible window)
+:: ==================================================
+
+:NO_DATA
+
+echo Error: data folder not found: %DATA_REPO%
+echo Clone study-tracker-data next to this folder, or set DATA_REPO.
+
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Add-Type -AssemblyName PresentationFramework; [void][System.Windows.MessageBox]::Show(('Study Tracker could not find its data folder:' + [char]10 + $env:DATA_REPO + [char]10 + [char]10 + 'Run the Study Tracker setup again, or put the study-tracker-data folder next to the study-tracker folder.'), 'Study Tracker', 'OK', 'Error')"
+
+exit /b 1
